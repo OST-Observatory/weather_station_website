@@ -3,13 +3,15 @@ astroplan>=0.10,<1
 bokeh>=3.9,<4
 Django>=6.0.8,<6.1
 django-environ>=0.13,<1
-djangorestframework>=3.17.2,<3.18
+djangorestframework>=3.18.2,<3.19  # CVE-2026-114136, CVE-2026-114137, CVE-2026-114138
 gunicorn>=25.3,<26
-Pillow>=12.3.0,<13
+Pillow>=13.0.0,<14  # 13.0.0 fixes ~35 CVEs + GHSA-78g4-xqwv-q3g8 (pip-audit)
 psycopg2-binary>=2.9,<3
 requests>=2.33,<3
 # Security pin: transitive via requests (PYSEC-2026-4175/4176/4177)
 urllib3>=2.8.0,<3
+# Security pin: transitive via requests (PYSEC-2026-4320)
+certifi>=2026.10.19
 redis>=5,<7
 cryptography>=50.0.0,<51
 sqlparse>=0.6.0,<1

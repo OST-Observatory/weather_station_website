@@ -3,3 +3,7 @@ pip-audit>=2.7,<3
 pip-tools>=7,<8
 # Security pin: transitive via requests / pip-audit (PYSEC-2026-4175/4176/4177)
 urllib3>=2.8.0,<3
+# Security pin: transitive via requests / pip-audit (PYSEC-2026-4320)
+certifi>=2026.10.19
+# Security pin: transitive via cachecontrol (CVE-2026-112907, CVE-2026-112913, CVE-2026-112940)
+filelock>=4.2.1
