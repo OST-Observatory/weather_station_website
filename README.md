@@ -425,7 +425,7 @@ During migration, `UPLOAD_AUTH_MODE=dual` also accepts Basic Auth for the dedica
 **Development URL:** `http://127.0.0.1:<port>/weather_api/datasets/` (trailing slash required)  
 **Canonical HMAC path** (always, including local canaries): `/weather_station/weather_api/datasets/`
 
-**Bulk upload** (R4 firmware ≥ 1.9): `POST /weather_api/datasets/bulk/` with `Content-Type: text/csv`, a header line and one CSV row per sample, signed for the path `/weather_station/weather_api/datasets/bulk/`. Invalid rows and duplicates are skipped and reported in the response. Deploy this server version **before** flashing firmware 1.9.
+**Bulk upload** (R4 firmware ≥ 1.9): `POST /weather_api/datasets/bulk/` with `Content-Type: text/csv`, a header line and one CSV row per sample, signed for the path `/weather_station/weather_api/datasets/bulk/`. Invalid rows and duplicates are skipped and reported in the response. Deploy this server version **before** flashing firmware 1.9. Firmware ≥ 1.10 adds the optional columns `supply_voltage,supply_current`; deploy (and `migrate`) the server version that accepts them before flashing 1.10.
 
 Protocol details and test vectors: `docs/upload-hmac-v1.md`. Operations runbook: `docs/security-operations.md`.
 
@@ -496,6 +496,10 @@ Public visitors get no cookie: the dashboard forms use GET and carry no CSRF tok
 | `is_raining` | 0 or 1 | Drop sensor flag |
 | `pm1_0`, `pm2_5`, `pm10` | ug/m3 | PM max 1000 |
 | `uv_index` | 0–11+ (WHO) | max 20 |
+| `supply_voltage` | V, optional | INA219 at the charge controller's load output (≈ battery voltage), 0–30; null without sensor (firmware < 1.10) |
+| `supply_current` | mA, optional | Current of the whole station incl. DC/DC converter, −3200…3200; null without sensor |
+
+**Supply on the dashboard** (firmware ≥ 1.10): header shows battery voltage and station power; the additional plots show the battery voltage with the median of the 30 min before each sunrise (state-of-charge trend; lead-acid at rest ≈ 12.7 V full, 12.2 V half, 11.8 V empty), the station power, and for ranges ≥ 2 days the energy per local day (pale bars: day covered < 80 % by data). See `datasets/energy.py`.
 
 **Rain on the dashboard:** stored values are collector depth (mm). Plots sum per time bin, then multiply by `0.07534` (= `10000 / (π×65²)` mm²) to show **mm/m²**. See `datasets/plots.py` (`RAIN_TO_MM_PER_M2_FACTOR`).
 

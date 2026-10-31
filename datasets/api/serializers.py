@@ -91,6 +91,14 @@ class DatasetSerializer(serializers.ModelSerializer):
         numeric = self._clamp_and_validate(value, 0.0, 20.0, 'uv_index')
         return int(round(numeric))
 
+    def validate_supply_voltage(self, value):
+        # Charge controller load output of a 12 V system; null without INA219
+        return self._clamp_and_validate(value, 0.0, 30.0, 'supply_voltage')
+
+    def validate_supply_current(self, value):
+        # mA; INA219 range with a 0.1 ohm shunt, may be slightly negative near 0
+        return self._clamp_and_validate(value, -3200.0, 3200.0, 'supply_current')
+
     def validate_is_raining(self, value):
         # Allow truthy strings/numbers, coerce to 0/1
         try:
@@ -129,6 +137,8 @@ class DatasetSerializer(serializers.ModelSerializer):
             'pm2_5',
             'pm10',
             'uv_index',
+            'supply_voltage',
+            'supply_current',
             'note',
             'merged',
             'added_on',
@@ -151,11 +161,17 @@ BULK_COLUMNS = (
     'sky_temp', 'box_temp', 'is_raining', 'pm1_0', 'pm2_5', 'pm10', 'uv_index',
 )
 
+# Columns a bulk upload may add (firmware 1.10+); empty cells are stored as null
+BULK_OPTIONAL_COLUMNS = ('supply_voltage', 'supply_current')
+
 
 class BulkDatasetRowSerializer(DatasetSerializer):
-    """One row of a bulk upload: same ranges as single uploads, all fields required."""
+    """One row of a bulk upload: same ranges as single uploads, all BULK_COLUMNS required."""
 
     class Meta(DatasetSerializer.Meta):
-        fields = list(BULK_COLUMNS)
+        fields = list(BULK_COLUMNS) + list(BULK_OPTIONAL_COLUMNS)
         read_only_fields = ()
-        extra_kwargs = {name: {'required': True} for name in BULK_COLUMNS}
+        extra_kwargs = {
+            **{name: {'required': True} for name in BULK_COLUMNS},
+            **{name: {'required': False, 'allow_null': True} for name in BULK_OPTIONAL_COLUMNS},
+        }

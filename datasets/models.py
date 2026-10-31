@@ -59,6 +59,14 @@ class Dataset(models.Model):
     #   UV index (0-11+, WHO scale) from SEN0636
     uv_index = models.IntegerField(default=0)
 
+    #   Supply voltage in V at the charge controller's load output (≈ battery
+    #   voltage), INA219 in the station; null when no sensor is installed
+    supply_voltage = models.FloatField(null=True, blank=True)
+
+    #   Supply current in mA drawn by the whole station (incl. its DC/DC
+    #   converter), INA219; null when no sensor is installed
+    supply_current = models.FloatField(null=True, blank=True)
+
     #   Note
     note = models.TextField(default='')
 

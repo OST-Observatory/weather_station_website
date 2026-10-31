@@ -140,7 +140,15 @@ def dashboard(request, **kwargs):
     temperature, pressure, humidity, illuminance, wind_speed = '0', '0', '0', '0', '0'
     recent_rain_sum = 0.0
     wind_mps = 0.0
+    # Station supply (INA219, firmware 1.10+); null on older rows
+    battery_voltage, station_power = '–', '–'
     if latest_data is not None:
+        if latest_data.supply_voltage is not None:
+            battery_voltage = f'{latest_data.supply_voltage:.2f} V'
+            if latest_data.supply_current is not None:
+                station_power = (
+                    f'{latest_data.supply_voltage * latest_data.supply_current / 1000.0:.2f} W'
+                )
         try:
             temperature = f'{latest_data.temperature:.0f}'
             pressure = f'{latest_data.pressure:.0f}'
@@ -368,6 +376,8 @@ def dashboard(request, **kwargs):
         'humidity': humidity,
         'illuminance': illuminance,
         'wind_speed': wind_speed,
+        'battery_voltage': battery_voltage,
+        'station_power': station_power,
         'date_str': date_str,
         'icon_class': icon_class,
         'icon_title': icon_title,

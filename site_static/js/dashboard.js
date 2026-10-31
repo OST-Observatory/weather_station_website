@@ -99,12 +99,18 @@ document.addEventListener('DOMContentLoaded', function () {
         temp_sky_diff: 'Temperature Difference (Ambient - Sky)',
         uv_index: 'UV Index',
         air_quality: 'Particulate Matter (PM1.0 / PM2.5 / PM10)',
+        supply_voltage: 'Battery Voltage (dots: before sunrise)',
+        supply_power: 'Station Power',
+        energy_daily: 'Station Energy per Day',
     };
     const ADDITIONAL_PLOT_ORDER = [
         'temp_combined',
         'temp_sky_diff',
         'uv_index',
         'air_quality',
+        'supply_voltage',
+        'supply_power',
+        'energy_daily',
     ];
 
     function appendBokehScript(scriptPayload) {
@@ -383,6 +389,7 @@ function downloadCSV(data, filename) {
         'ID', 'JD', 'Temperature (°C)', 'Sky Temperature (°C)', 'Box Temperature (°C)',
         'Pressure (hPa)', 'Humidity [%]', 'Illuminance (lx)', 'Wind Speed (m/s)',
         'Rain', 'Is Raining (0/1)', 'PM1.0 (ug/m3)', 'PM2.5 (ug/m3)', 'PM10 (ug/m3)', 'UV Index',
+        'Supply Voltage (V)', 'Supply Current (mA)',
         'Note', 'Merged', 'Added On', 'Last Modified'
     ];
 
@@ -404,6 +411,8 @@ function downloadCSV(data, filename) {
             row.pm2_5,
             row.pm10,
             row.uv_index,
+            row.supply_voltage,
+            row.supply_current,
             (row.note || '').toString().replace(/\n|\r|,/g, ' '),
             row.merged,
             row.added_on,

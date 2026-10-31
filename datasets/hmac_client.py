@@ -92,9 +92,20 @@ def parse_secret_hex(secret_hex: str) -> bytes:
 
 
 def encode_bulk_csv(rows) -> bytes:
-    """Bulk upload body: header line + one line per sample dict (keys: BULK columns)."""
+    """
+    Bulk upload body: header line + one line per sample dict (keys: BULK columns).
+
+    The optional supply columns are added when any row has them; None is
+    written as an empty cell.
+    """
     columns = ('jd', 'temperature', 'pressure', 'humidity', 'illuminance', 'wind_speed', 'rain',
                'sky_temp', 'box_temp', 'is_raining', 'pm1_0', 'pm2_5', 'pm10', 'uv_index')
+    optional = ('supply_voltage', 'supply_current')
+    columns += tuple(c for c in optional if any(c in row for row in rows))
+
+    def cell(value):
+        return '' if value is None else str(value)
+
     lines = [','.join(columns)]
-    lines += [','.join(str(row[c]) for c in columns) for row in rows]
+    lines += [','.join(cell(row.get(c)) for c in columns) for row in rows]
     return ('\n'.join(lines) + '\n').encode('utf-8')

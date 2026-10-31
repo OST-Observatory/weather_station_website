@@ -41,7 +41,12 @@ from .replay import (
     mark_success,
     reserve_nonce,
 )
-from .serializers import BULK_COLUMNS, BulkDatasetRowSerializer, DatasetSerializer
+from .serializers import (
+    BULK_COLUMNS,
+    BULK_OPTIONAL_COLUMNS,
+    BulkDatasetRowSerializer,
+    DatasetSerializer,
+)
 from .throttles import DownloadRateThrottle, PlotRateThrottle, UploadRateThrottle
 
 logger = logging.getLogger('weather.api')
@@ -213,7 +218,12 @@ class BulkFormatError(ValueError):
 
 
 def parse_bulk_csv(body: bytes, max_rows: int):
-    """Header line + data rows -> list of dicts keyed by BULK_COLUMNS."""
+    """
+    Header line + data rows -> list of dicts keyed by the header names.
+
+    The header must contain all BULK_COLUMNS and may add BULK_OPTIONAL_COLUMNS
+    (any order). Empty cells in optional columns become None.
+    """
     try:
         text = body.decode('utf-8')
     except UnicodeDecodeError:
@@ -222,17 +232,29 @@ def parse_bulk_csv(body: bytes, max_rows: int):
     if not rows:
         raise BulkFormatError('empty body')
     header = [name.strip() for name in rows[0]]
-    if sorted(header) != sorted(BULK_COLUMNS):
-        raise BulkFormatError('header must contain exactly: ' + ','.join(BULK_COLUMNS))
+    allowed = set(BULK_COLUMNS) | set(BULK_OPTIONAL_COLUMNS)
+    if (len(set(header)) != len(header) or not set(BULK_COLUMNS) <= set(header)
+            or not set(header) <= allowed):
+        raise BulkFormatError(
+            'header must contain: ' + ','.join(BULK_COLUMNS)
+            + ' (optional: ' + ','.join(BULK_OPTIONAL_COLUMNS) + ')'
+        )
     data = rows[1:]
     if not data:
         raise BulkFormatError('no data rows')
     if len(data) > max_rows:
         raise BulkFormatError(f'at most {max_rows} rows per request')
-    return [
-        dict(zip(header, (cell.strip() for cell in row))) if len(row) == len(header) else None
-        for row in data
-    ]
+
+    def to_dict(row):
+        if len(row) != len(header):
+            return None
+        item = dict(zip(header, (cell.strip() for cell in row)))
+        for name in BULK_OPTIONAL_COLUMNS:
+            if item.get(name) == '':
+                item[name] = None
+        return item
+
+    return [to_dict(row) for row in data]
 
 
 class BulkCreateDatasetView(APIView):
@@ -496,6 +518,7 @@ def download_csv(request):
                 'pk', 'jd', 'temperature', 'sky_temp', 'box_temp',
                 'pressure', 'humidity', 'illuminance', 'wind_speed',
                 'rain', 'is_raining', 'pm1_0', 'pm2_5', 'pm10', 'uv_index',
+                'supply_voltage', 'supply_current',
                 'note', 'merged', 'added_on', 'last_modified',
             ]
 

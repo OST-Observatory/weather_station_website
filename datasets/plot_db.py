@@ -19,6 +19,8 @@ MEDIAN_COLUMNS = frozenset({
     'pm2_5',
     'pm10',
     'uv_index',
+    'supply_voltage',
+    'supply_current',
 })
 SUM_COLUMNS = frozenset({'rain'})
 AVG_COLUMNS = frozenset({'is_raining'})

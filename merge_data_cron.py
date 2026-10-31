@@ -8,6 +8,7 @@ import sys
 
 import time
 import datetime
+import warnings
 
 import numpy as np
 
@@ -54,11 +55,14 @@ def _jd_span_seconds(jd_values):
 
 def _safe_downsample(time_series, bin_size_seconds, aggregate_func, label):
     try:
-        return aggregate_downsample(
-            time_series,
-            time_bin_size=float(bin_size_seconds) * u.s,
-            aggregate_func=aggregate_func,
-        )
+        with warnings.catch_warnings():
+            # Bins without supply data (no INA219) are all-NaN by design
+            warnings.filterwarnings('ignore', 'All-NaN slice', RuntimeWarning)
+            return aggregate_downsample(
+                time_series,
+                time_bin_size=float(bin_size_seconds) * u.s,
+                aggregate_func=aggregate_func,
+            )
     except (IndexError, ValueError) as exc:
         _error(
             f'Downsample failed for {label} '
@@ -135,6 +139,8 @@ if __name__ == '__main__':
         'pm2_5',
         'pm10',
         'uv_index',
+        'supply_voltage',
+        'supply_current',
     ]
     row_count = data_range.count()
     if row_count == 0:
@@ -143,7 +149,8 @@ if __name__ == '__main__':
     if row_count < MIN_ROWS_FOR_DOWNSAMPLE:
         sys.exit(0)
 
-    data = np.array(list(data_range.values_list(x_identifier, *y_identifier_list)))
+    # dtype=float: null supply values (no INA219) become NaN instead of an object array
+    data = np.array(list(data_range.values_list(x_identifier, *y_identifier_list)), dtype=float)
 
     jd_span_seconds = _jd_span_seconds(data[:, 0])
     if jd_span_seconds < bin_size:
@@ -166,6 +173,8 @@ if __name__ == '__main__':
                 'pm2_5': data[:, 11],
                 'pm10': data[:, 12],
                 'uv_index': data[:, 13],
+                'supply_voltage': data[:, 14],
+                'supply_current': data[:, 15],
             }
         )
         time_series_to_sum = TimeSeries(
@@ -216,6 +225,8 @@ if __name__ == '__main__':
             averaged_pm2_5 = time_series_averaged['pm2_5'].value[mask]
             averaged_pm10 = time_series_averaged['pm10'].value[mask]
             averaged_uv_index = time_series_averaged['uv_index'].value[mask]
+            averaged_supply_voltage = time_series_averaged['supply_voltage'].value[mask]
+            averaged_supply_current = time_series_averaged['supply_current'].value[mask]
             summed_rain = time_series_summed['rain'].value[mask]
             flagged_raining = time_series_flagged['is_raining'].value[mask]
 
@@ -251,6 +262,8 @@ if __name__ == '__main__':
                         pm2_5=int(np.rint(averaged_pm2_5[i])) if not np.isnan(averaged_pm2_5[i]) else 0,
                         pm10=int(np.rint(averaged_pm10[i])) if not np.isnan(averaged_pm10[i]) else 0,
                         uv_index=int(np.rint(averaged_uv_index[i])) if not np.isnan(averaged_uv_index[i]) else 0,
+                        supply_voltage=float(averaged_supply_voltage[i]) if not np.isnan(averaged_supply_voltage[i]) else None,
+                        supply_current=float(averaged_supply_current[i]) if not np.isnan(averaged_supply_current[i]) else None,
                         merged=True,
                         added_on=dt_aware,
                     )

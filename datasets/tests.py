@@ -828,6 +828,71 @@ class BulkUploadTests(TestCase):
         )
 
 
+    # Firmware 1.10+: optional supply columns (INA219)
+    SUPPLY_VECTOR_BODY = (
+        b'jd,temperature,pressure,humidity,illuminance,wind_speed,rain,sky_temp,box_temp,'
+        b'is_raining,pm1_0,pm2_5,pm10,uv_index,supply_voltage,supply_current\n'
+        b'2460000.0000000,20.00,1013.00,50.00,100.000,0,0.00,10.00,15.00,0,1,2,3,0,12.734,86.4\n'
+        b'2460000.0000116,20.00,1013.00,50.00,100.000,0,0.00,10.00,15.00,0,1,2,3,0,,\n'
+    )
+
+    def test_bulk_supply_vector_digest(self):
+        """Same body and digest as the firmware's tools/bulk_csv_selftest.cpp."""
+        from datasets.api import signing
+
+        self.assertEqual(
+            signing.body_sha256_hex(self.SUPPLY_VECTOR_BODY),
+            '467527e81c439593d48a2f172f7903c7f37c94bb54646b411949b0a2d1cd5d7f',
+        )
+
+    def test_bulk_supply_columns_stored_and_empty_cells_null(self):
+        from datasets.hmac_client import encode_bulk_csv
+
+        rows = [
+            self._row(0, supply_voltage=12.734, supply_current=86.4),
+            self._row(1, supply_voltage=None, supply_current=None),
+        ]
+        body = encode_bulk_csv(rows)
+        self.assertTrue(body.startswith(b'jd,') and b',supply_voltage,supply_current\n' in body)
+        response = self._post(body)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['created'], 2)
+        first, second = Dataset.objects.order_by('jd')
+        self.assertAlmostEqual(first.supply_voltage, 12.734)
+        self.assertAlmostEqual(first.supply_current, 86.4)
+        self.assertIsNone(second.supply_voltage)
+        self.assertIsNone(second.supply_current)
+
+    def test_bulk_without_supply_columns_stores_null(self):
+        from datasets.hmac_client import encode_bulk_csv
+
+        body = encode_bulk_csv([self._row(0)])
+        self.assertNotIn(b'supply_voltage', body)
+        self.assertEqual(self._post(body).status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(Dataset.objects.get().supply_voltage)
+
+    def test_bulk_rejects_unknown_or_duplicate_columns(self):
+        from datasets.hmac_client import encode_bulk_csv
+
+        body = encode_bulk_csv([self._row(0)])
+        header, rest = body.split(b'\n', 1)
+        unknown = header + b',battery_soc\n' + rest.replace(b'\n', b',50\n', 1)
+        self.assertEqual(self._post(unknown).status_code, status.HTTP_400_BAD_REQUEST)
+        duplicate = header + b',uv_index\n' + rest.replace(b'\n', b',0\n', 1)
+        self.assertEqual(self._post(duplicate).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Dataset.objects.count(), 0)
+
+    def test_bulk_skips_row_with_implausible_supply(self):
+        from datasets.hmac_client import encode_bulk_csv
+
+        body = encode_bulk_csv([
+            self._row(0, supply_voltage=12.5, supply_current=90.0),
+            self._row(1, supply_voltage=40.0, supply_current=90.0),
+        ])
+        response = self._post(body)
+        self.assertEqual((response.data['created'], response.data['rejected']), (1, 1))
+        self.assertIn('supply_voltage', response.data['errors'][0]['errors'])
+
 class CookieIsolationTests(TestCase):
     """Several Django projects share this host, so cookie names must be ours."""
 
@@ -1198,3 +1263,200 @@ class CloudStatusTests(TestCase):
         response = APIClient().get(reverse('datasets-api:last_dataset'))
         self.assertEqual(response.data['cloud_status']['label'], 'clear')
         self.assertEqual(response.data['cloud_status']['period'], 'day')
+
+
+
+@override_settings(UPLOAD_AUTH_MODE='dual')
+class SupplyMeasurementTests(TestCase):
+    """Supply voltage/current (INA219, firmware 1.10+): upload, display, export."""
+
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user(username='data_upload_user', password='test-password')
+        self.client = APIClient()
+
+    def _payload(self, **overrides):
+        return DatasetAPITests._sample_payload(self, **overrides)
+
+    def _post(self, payload):
+        return self.client.post(
+            reverse('datasets-api:dataset-create'), payload, format='json',
+            **DatasetAPITests._auth_header(self),
+        )
+
+    def test_single_upload_with_and_without_supply(self):
+        self.assertEqual(
+            self._post(self._payload(supply_voltage=12.61, supply_current=92.5)).status_code,
+            status.HTTP_201_CREATED,
+        )
+        self.assertEqual(self._post(self._payload()).status_code, status.HTTP_201_CREATED)
+        with_supply, without = Dataset.objects.order_by('pk')
+        self.assertAlmostEqual(with_supply.supply_voltage, 12.61)
+        self.assertAlmostEqual(with_supply.supply_current, 92.5)
+        self.assertIsNone(without.supply_voltage)
+
+    def test_single_upload_rejects_implausible_supply(self):
+        self.assertEqual(
+            self._post(self._payload(supply_voltage=31.0)).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self._post(self._payload(supply_current=5000.0)).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def test_csv_download_has_supply_columns(self):
+        Dataset.objects.create(**self._payload(supply_voltage=12.5, supply_current=80.0))
+        Dataset.objects.create(**self._payload(jd=Time.now().jd - 0.001))
+        response = self.client.get(reverse('datasets-api:download-csv'), {'dl': 'csv'})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        lines = b''.join(response.streaming_content).decode().splitlines()
+        header = lines[0].split(',')
+        self.assertIn('supply_voltage', header)
+        values = [dict(zip(header, line.split(','))) for line in lines[1:]]
+        self.assertEqual(sorted(v['supply_voltage'] for v in values), ['', '12.5'])
+
+    @patch('datasets.views.Observer')
+    def test_dashboard_shows_battery_and_power(self, mock_observer_cls):
+        observer = mock_observer_cls.return_value
+        observer.sun_rise_time.return_value = Time('2026-04-16 04:30:00')
+        observer.sun_set_time.return_value = Time('2026-04-16 20:15:00')
+        Dataset.objects.create(**self._payload(supply_voltage=12.6, supply_current=100.0))
+        response = Client().get(reverse('dashboard'))
+        self.assertContains(response, '12.60 V')
+        self.assertContains(response, '1.26 W')
+
+    def _plots(self, plot_range):
+        return APIClient().get(reverse('datasets-api:additional-plots'), {
+            'plot_range': plot_range,
+            'time_resolution': '3600',
+        })
+
+    def test_supply_figures_only_with_supply_data(self):
+        now = Time.now().jd
+        for i in range(30):
+            Dataset.objects.create(**self._payload(jd=now - i * 0.01))
+        figures = self._plots('0.5').data['figures']
+        self.assertIn('uv_index', figures)
+        self.assertNotIn('supply_voltage', figures)
+
+        for i in range(300):
+            Dataset.objects.create(**self._payload(
+                jd=now - 0.005 - i * 0.01, supply_voltage=12.5, supply_current=80.0,
+            ))
+        cache.clear()
+        figures = self._plots('3').data['figures']
+        for key in ('supply_voltage', 'supply_power', 'energy_daily'):
+            self.assertIn(key, figures)
+        # Energy per day only for ranges of two days or more
+        cache.clear()
+        self.assertNotIn('energy_daily', self._plots('1').data['figures'])
+
+
+class EnergyTests(TestCase):
+    """datasets/energy.py with synthetic series."""
+
+    TZ = 'Europe/Berlin'
+    LAT, LON = 52.409184, 12.973185
+
+    def _local_day_jd(self, day, step_s):
+        from zoneinfo import ZoneInfo
+
+        start = datetime.combine(day, datetime.min.time(), ZoneInfo(self.TZ)).timestamp()
+        end = datetime.combine(day + timedelta(days=1), datetime.min.time(),
+                               ZoneInfo(self.TZ)).timestamp()
+        t = np.arange(start, end, step_s)
+        return cloud_detection.unix_to_jd(t)
+
+    def test_constant_one_watt_gives_24_wh(self):
+        from . import energy
+
+        jd = self._local_day_jd(date(2026, 1, 15), 60.0)
+        days = energy.daily_energy_wh(jd, np.full(len(jd), 12.5), np.full(len(jd), 80.0), self.TZ)
+        self.assertEqual(len(days), 1)
+        day, wh, coverage, complete = days[0]
+        self.assertEqual(day, date(2026, 1, 15))
+        self.assertAlmostEqual(wh, 24.0, places=6)
+        self.assertAlmostEqual(coverage, 1.0)
+        self.assertTrue(complete)
+
+    def test_gap_is_not_counted_and_marks_day_incomplete(self):
+        from . import energy
+
+        jd = self._local_day_jd(date(2026, 1, 15), 60.0)
+        jd = np.concatenate([jd[:600], jd[900:]])  # 5 h without data
+        volts, ma = np.full(len(jd), 12.5), np.full(len(jd), 80.0)
+        (_, wh, coverage, complete), = energy.daily_energy_wh(jd, volts, ma, self.TZ)
+        # 599 + 540 one-minute samples; the one before the gap stands for at most
+        # 10 min (MIN_GAP_CAP_S) instead of 5 h
+        self.assertAlmostEqual(wh, (599 + 10 + 540) / 60.0, places=6)
+        self.assertLess(coverage, energy.MIN_DAY_COVERAGE)
+        self.assertFalse(complete)
+
+    def test_nan_samples_ignored(self):
+        from . import energy
+
+        jd = self._local_day_jd(date(2026, 7, 1), 60.0)
+        volts = np.full(len(jd), 12.5)
+        volts[::2] = np.nan
+        days = energy.daily_energy_wh(jd, volts, np.full(len(jd), 80.0), self.TZ)
+        self.assertAlmostEqual(days[0][1], 24.0, places=6)
+        self.assertEqual(energy.daily_energy_wh([], [], [], self.TZ), [])
+
+    def test_presunrise_voltage_uses_window_before_sunrise(self):
+        from . import energy
+
+        start = cloud_detection.jd_to_unix(Time('2026-01-15 12:00:00').jd)
+        t = np.arange(start, start + 86400.0, 60.0)
+        sunrise = energy._next_sunrise(t[0] + 6 * 3600.0, self.LAT, self.LON)
+        # Winter sunrise in Potsdam around 07:10 UTC
+        self.assertTrue(
+            Time('2026-01-16 06:50:00').unix < sunrise < Time('2026-01-16 07:30:00').unix
+        )
+        volts = np.where((t >= sunrise - energy.PRESUNRISE_WINDOW_S) & (t < sunrise), 12.1, 13.6)
+        result = energy.presunrise_voltage(cloud_detection.unix_to_jd(t), volts, self.LAT, self.LON)
+        self.assertEqual(len(result), 1)
+        sunrise_jd, value = result[0]
+        self.assertAlmostEqual(cloud_detection.jd_to_unix(sunrise_jd), sunrise, delta=1.0)
+        self.assertAlmostEqual(value, 12.1)
+
+    def test_presunrise_requires_data_up_to_sunrise(self):
+        from . import energy
+
+        start = cloud_detection.jd_to_unix(Time('2026-01-15 18:00:00').jd)
+        t = np.arange(start, start + 10 * 3600.0, 60.0)  # ends at 04:00 UTC, before sunrise
+        result = energy.presunrise_voltage(
+            cloud_detection.unix_to_jd(t), np.full(len(t), 12.4), self.LAT, self.LON,
+        )
+        self.assertEqual(result, [])
+
+
+class MergeCronSupplyTests(TestCase):
+    """merge_data_cron.py keeps supply values and leaves them null where absent."""
+
+    def test_merge_preserves_supply_fields(self):
+        import runpy
+        import sys
+        from pathlib import Path
+
+        start = Time.now().jd - 0.9
+        for i in range(60):
+            supply = {'supply_voltage': 12.5, 'supply_current': 80.0} if i < 30 else {}
+            Dataset.objects.create(**DatasetAPITests._sample_payload(
+                self, jd=start + i * 60.0 / 86400.0, **supply,
+            ))
+        script = Path(settings.BASE_DIR) / 'merge_data_cron.py'
+        with patch.object(sys, 'argv', [str(script), '1', '0.5', '600']):
+            try:
+                runpy.run_path(str(script), run_name='__main__')
+            except SystemExit as exc:
+                self.assertIn(exc.code, (None, 0))
+
+        merged = list(Dataset.objects.filter(merged=True).order_by('jd'))
+        self.assertEqual(Dataset.objects.filter(merged=False).count(), 0)
+        self.assertGreaterEqual(len(merged), 6)
+        with_supply = [d for d in merged if d.supply_voltage is not None]
+        self.assertTrue(with_supply)
+        self.assertTrue(all(abs(d.supply_voltage - 12.5) < 1e-9 for d in with_supply))
+        self.assertTrue(all(abs(d.supply_current - 80.0) < 1e-9 for d in with_supply))
+        self.assertIsNone(merged[-1].supply_voltage)

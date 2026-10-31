@@ -16,7 +16,8 @@ class DatasetAdmin(admin.ModelAdmin):
     list_display = (
         'id', 'jd', 'temperature', 'pressure', 'humidity', 'illuminance',
         'wind_speed', 'sky_temp', 'box_temp', 'rain', 'is_raining',
-        'pm1_0', 'pm2_5', 'pm10', 'uv_index', 'upload_device', 'merged',
+        'pm1_0', 'pm2_5', 'pm10', 'uv_index', 'supply_voltage', 'supply_current',
+        'upload_device', 'merged',
         'added_on', 'last_modified',
     )
     list_filter = (

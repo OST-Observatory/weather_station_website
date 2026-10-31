@@ -1,4 +1,5 @@
 import datetime
+import warnings
 from datetime import timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,7 @@ from bokeh.embed import components
 from bokeh.resources import Resources
 from django.conf import settings
 
+from . import energy
 from .models import Dataset
 from .plot_db import fetch_binned_rows, should_use_postgres_binning
 from .plot_cache import (
@@ -44,6 +46,9 @@ ADDITIONAL_PG_COLUMNS = [
     'pm2_5',
     'pm10',
     'uv_index',
+    # Appended last so the column indices above stay fixed; null without INA219
+    'supply_voltage',
+    'supply_current',
 ]
 
 
@@ -224,6 +229,9 @@ ADDITIONAL_PLOT_IDENTIFIERS = [
     'temp_sky_diff',
     'air_quality',
     'uv_index',
+    'supply_voltage',
+    'supply_power',
+    'energy_daily',
 ]
 
 
@@ -350,7 +358,7 @@ def main_plots(
             }
             fig_dict['note'] = _plots_too_large_note(len(rows))
             return fig_dict
-        data = np.array(rows) if rows else np.array([])
+        data = np.array(rows, dtype=float) if rows else np.array([])
 
     #   Verify that data was returned
     if data.size == 0:
@@ -663,7 +671,8 @@ def additional_plots(plot_range=1., time_resolution=120., start_dt=None, end_dt=
         if len(rows) > MAX_PLOT_ROWS:
             figs['note'] = _plots_too_large_note(len(rows))
             return figs
-        data = np.array(rows) if rows else np.array([])
+        # dtype=float turns null supply values into NaN
+        data = np.array(rows, dtype=float) if rows else np.array([])
 
     figs = {}
     if data.size == 0:
@@ -681,11 +690,14 @@ def additional_plots(plot_range=1., time_resolution=120., start_dt=None, end_dt=
             return x_jd, y_values
         ts = TimeSeries(time=Time(x_jd, format='jd'), data={'data': y_values})
         if len(ts) > 1:
-            ts_binned = aggregate_downsample(
-                ts,
-                time_bin_size=float(time_resolution) * u.s,
-                aggregate_func=agg_func,
-            )
+            with warnings.catch_warnings():
+                # Bins without supply data (no INA219) are all-NaN by design
+                warnings.filterwarnings('ignore', 'All-NaN slice', RuntimeWarning)
+                ts_binned = aggregate_downsample(
+                    ts,
+                    time_bin_size=float(time_resolution) * u.s,
+                    aggregate_func=agg_func,
+                )
             x_binned = ts_binned['time_bin_start'].value
             y_binned = ts_binned['data'].value
             mask = np.invert(y_binned.mask)
@@ -900,6 +912,121 @@ def additional_plots(plot_range=1., time_resolution=120., start_dt=None, end_dt=
         fig_uv.legend.border_line_alpha = 0.2
 
         figs['uv_index'] = fig_uv
+
+    figs.update(_supply_figures(
+        data[:, 0], data[:, 9], data[:, 10], bin_series, end_jd - start_jd,
+    ))
+
+    return figs
+
+
+def _style_additional_figure(fig, y_label, legend=False):
+    """Dark dashboard styling shared by the supply/energy figures."""
+    fig.yaxis.axis_label = y_label
+    fig.toolbar.active_drag = None
+    fig.toolbar.logo = None
+    fig.background_fill_alpha = 0.
+    fig.border_fill_alpha = 0.
+    fig.xgrid.grid_line_alpha = 0.3
+    fig.ygrid.grid_line_alpha = 0.3
+    fig.xgrid.grid_line_dash = [6, 4]
+    fig.ygrid.grid_line_dash = [6, 4]
+    for axis in (fig.xaxis, fig.yaxis):
+        axis.axis_label_text_color = "white"
+        axis.major_label_text_color = "white"
+        axis.axis_line_color = "white"
+        axis.minor_tick_line_color = "white"
+        axis.major_tick_line_color = "white"
+    fig.min_border = 5
+    if legend:
+        fig.legend.location = 'top_left'
+        fig.legend.label_text_color = 'white'
+        fig.legend.background_fill_color = 'black'
+        fig.legend.background_fill_alpha = 0.25
+        fig.legend.border_line_color = 'white'
+        fig.legend.border_line_alpha = 0.2
+
+
+def _supply_figures(jd_vals, voltage_vals, current_vals, bin_series, range_days):
+    """
+    Station supply (INA219): battery voltage with the pre-sunrise values,
+    station power, and energy per day for ranges of two days or more.
+    Empty dict when the range has no supply data.
+    """
+    have = np.isfinite(voltage_vals) & np.isfinite(current_vals)
+    if not np.any(have):
+        return {}
+    figs = {}
+    jd_vals = jd_vals[have]
+    voltage_vals = voltage_vals[have]
+    current_vals = current_vals[have]
+
+    def tools():
+        return [mpl.PanTool(), mpl.WheelZoomTool(), mpl.BoxZoomTool(), mpl.ResetTool()]
+
+    #   Battery voltage; markers: median before each sunrise (state of charge)
+    x_v, y_v = bin_series(jd_vals, voltage_vals, np.nanmedian)
+    x_v_dt = jd_array_to_local_dt(x_v)
+    fig_v = bpl.figure(sizing_mode='scale_width', aspect_ratio=2, tools=tools())
+    fig_v.line(x_v_dt, y_v, line_width=2, color="#4FC3F7", legend_label='Battery voltage')
+    presunrise = energy.presunrise_voltage(
+        jd_vals, voltage_vals, settings.STATION_LATITUDE, settings.STATION_LONGITUDE,
+    )
+    if presunrise:
+        x_sr = jd_array_to_local_dt(np.array([jd for jd, _ in presunrise]))
+        y_sr = [volts for _, volts in presunrise]
+        markers = fig_v.scatter(
+            x_sr, y_sr, size=9, color="#FFD54F", line_color='black', line_width=2,
+            legend_label='Before sunrise',
+        )
+        fig_v.add_tools(mpl.HoverTool(
+            renderers=[markers],
+            tooltips=[('Before sunrise', '@y{0.00} V'), ('Date', '@x{%F}')],
+            formatters={'@x': 'datetime'},
+        ))
+    _configure_datetime_xaxis(fig_v, axis_label=_plot_axis_label_from_series(x_v_dt))
+    _style_additional_figure(fig_v, 'Voltage [V]', legend=True)
+    figs['supply_voltage'] = fig_v
+
+    #   Station power (whole station incl. DC/DC converter)
+    x_p, y_p = bin_series(jd_vals, voltage_vals * current_vals / 1000.0, np.nanmedian)
+    x_p_dt = jd_array_to_local_dt(x_p)
+    fig_p = bpl.figure(sizing_mode='scale_width', aspect_ratio=2, tools=tools())
+    fig_p.line(x_p_dt, y_p, line_width=2, color="#FF7043")
+    _configure_datetime_xaxis(fig_p, axis_label=_plot_axis_label_from_series(x_p_dt))
+    _style_additional_figure(fig_p, 'Station power [W]')
+    figs['supply_power'] = fig_p
+
+    #   Energy per local day
+    if range_days >= 2.0:
+        days = energy.daily_energy_wh(
+            jd_vals, voltage_vals, current_vals, plot_display_timezone_name(),
+        )
+        if days:
+            source = mpl.ColumnDataSource(data={
+                'day': [datetime.datetime.combine(d, datetime.time(12)) for d, *_ in days],
+                'wh': [wh for _, wh, _, _ in days],
+                'coverage': [100.0 * cov for _, _, cov, _ in days],
+                'alpha': [0.9 if complete else 0.35 for *_, complete in days],
+            })
+            fig_e = bpl.figure(
+                sizing_mode='scale_width', aspect_ratio=2, tools=tools(),
+                x_axis_type='datetime',
+            )
+            bars = fig_e.vbar(
+                x='day', top='wh', width=0.8 * 86400000, source=source,
+                color="#81C784", fill_alpha='alpha', line_alpha=0,
+            )
+            fig_e.add_tools(mpl.HoverTool(
+                renderers=[bars],
+                tooltips=[('Day', '@day{%F}'), ('Energy', '@wh{0.0} Wh'),
+                          ('Data coverage', '@coverage{0} %')],
+                formatters={'@day': 'datetime'},
+            ))
+            fig_e.y_range.start = 0
+            _configure_datetime_xaxis(fig_e, axis_label='Local date (pale: incomplete day)')
+            _style_additional_figure(fig_e, 'Energy per day [Wh]')
+            figs['energy_daily'] = fig_e
 
     return figs
 
