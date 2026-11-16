@@ -1,6 +1,6 @@
 bandit>=1.8,<2
 pip-audit>=2.7,<3
-pip-tools>=7,<8
+pip-tools>=7.7,<8  # 7.6.0 is incompatible with pip >= 26.3; compile with --strip-extras (default in 8.0) and --allow-unsafe
 # Security pin: transitive via requests / pip-audit (PYSEC-2026-4175/4176/4177)
 urllib3>=2.8.0,<3
 # Security pin: transitive via requests / pip-audit (PYSEC-2026-4320)
