@@ -1,7 +1,7 @@
 astropy>=7.2,<8
 astroplan>=0.10,<1
 bokeh>=3.9,<4
-Django>=6.0.8,<6.1
+Django>=6.0.11,<6.1
 django-environ>=0.13,<1
 djangorestframework>=3.18.2,<3.19  # CVE-2026-114136, CVE-2026-114137, CVE-2026-114138
 gunicorn>=25.3,<26
